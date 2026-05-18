@@ -199,6 +199,42 @@ refresh({ abortSignal: undefined }); // no abort signal for this attempt
 refresh(); // omit the key to use the factory (default)
 ```
 
+### `useSubscription(source, options?)`
+
+Subscribe to a stream-store source and surface the latest notification as reactive state. Returns `{ data, error, isLoading, retry, slot, status }` where `status` is one of `'loading' | 'loaded' | 'error' | 'retrying' | 'disabled'`. Use it for any RPC subscription (`accountNotifications`, `slotNotifications`, `logsNotifications`, etc.) or any plugin-authored stream that satisfies `ReactiveStreamSource<T>`.
+
+`source` is any `ReactiveStreamSource<T>` — the `{ reactiveStore() }` duck-type satisfied by `PendingRpcSubscriptionsRequest`. Pass `null` to disable. Memoize the source with `useMemo` keyed on whatever inputs it depends on; stable identity is how the hook knows when to tear down and re-open.
+
+Notifications shaped as `SolanaRpcResponse<U>` (account/program/signature notifications) are unwrapped automatically: `data` is the inner value `U` and `slot` is lifted from `context.slot`. Raw notifications (slot/logs/root) pass through with `slot: undefined`.
+
+```tsx
+import { useClient, useSubscription } from '@solana/react';
+import type { ClientWithRpcSubscriptions, SlotNotificationsApi } from '@solana/kit';
+
+function SlotIndicator() {
+    const client = useClient<ClientWithRpcSubscriptions<SlotNotificationsApi>>();
+    const source = useMemo(() => client.rpcSubscriptions.slotNotifications(), [client]);
+    const { data, error, retry } = useSubscription(source);
+    if (error) return <button onClick={retry}>Reconnect</button>;
+    return <p>{data ? `Slot ${data.slot}` : 'Connecting…'}</p>;
+}
+```
+
+`retry()` re-opens the connection. After a `loaded` outcome that transitions to `error`, calling `retry()` moves the store through `'retrying'` (preserving stale `data`) → `'loaded'` (or `'error'` again). The hook tears the connection down on unmount via the store's `reset()`; StrictMode's mount → unmount → mount cycle re-opens cleanly.
+
+#### Per-connection cancellation
+
+Pass `getAbortSignal` to attach a cancellation signal to each individual connection — initial subscribe plus every `retry()`. The natural use is per-connection timeouts:
+
+```tsx
+const { data, error, retry } = useSubscription(source, {
+    // Each connection gets a fresh 30-second clock. `retry()` resets it.
+    getAbortSignal: () => AbortSignal.timeout(30_000),
+});
+```
+
+The factory is held in a ref synced to the latest render, so inline closures are fine — no `useCallback` needed. To kill the subscription entirely (e.g. on a route change), set the memoized source to `null` (the result reports `disabled`), or let the component unmount.
+
 ## Hooks
 
 ### `useSignIn(uiWalletAccount, chain)`
